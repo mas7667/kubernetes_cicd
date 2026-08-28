@@ -1,102 +1,68 @@
 name: CI/CD Pipeline
+
 on:
   push:
-    branches: [ main ]
+    branches: [main]
   pull_request:
-    branches: [ main ]
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+
 jobs:
-  build-and-push:
-    runs-on: self-hosted
+  test-build-publish:
+    runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v3
-      - name: Login to GitHub Container Registry
-        uses: docker/login-action@v2
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: src/package-lock.json
+
+      - name: Test API
+        working-directory: src
+        run: |
+          npm ci
+          npm test
+
+      - name: Log in to GHCR
+        if: github.event_name == 'push'
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
-          username: ${{ github.repository_owner }}
-          password: ${{ secrets.CR_PAT }}
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v2
-      - name: Build and push Docker image
-        uses: docker/build-push-action@v4
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and publish image
+        if: github.event_name == 'push'
+        uses: docker/build-push-action@v6
         with:
           context: .
           push: true
           tags: |
-            ghcr.io/${{ github.repository }}:latest
             ghcr.io/${{ github.repository }}:${{ github.sha }}
-      - name: Update GitOps repository
-        # ****** IF YOU USE LINUX OR MAC UNCOMMENT THIS SECTION
-        # ------------------------------------
-        # shell: bash
-        # env:
-        #   GIT_TOKEN: ${{ secrets.GITOPS_PAT }}
-        # run: |
-        #   # Configure git credential store
-        #   git config --global credential.helper store
-        #   echo "https://${GIT_TOKEN}:x-oauth-basic@github.com" > ~/.git-credentials
-          
-        #   # Remove any existing gitops directory
-        #   rm -rf gitops
-          
-        #   # Clone repository using HTTPS URL without token
-        #   git clone https://github.com/mas7667/grade-api-gitops.git gitops
-        #   cd gitops
-          
-        #   if [[ "$OSTYPE" == "darwin"* ]]; then
-        #     sed -i '' "s|image: ghcr.io/${{ github.repository }}:.*|image: ghcr.io/${{ github.repository }}:${{ github.sha }}|g" deployment.yaml
-        #   else
-        #     sed -i "s|image: ghcr.io/${{ github.repository }}:.*|image: ghcr.io/${{ github.repository }}:${{ github.sha }}|g" deployment.yaml
-        #   fi
-          
-        #   # Commit changes
-        #   git config --global user.name "GitHub Actions"
-        #   git config --global user.email "actions@github.com"
-        #   git add deployment.yaml
-        #   git commit -m "Update image to ${{ github.sha }}"
-          
-        #   # Push
-        #   git push -f https://${GIT_TOKEN}@github.com/mas7667/grade-api-gitops.git main
-        # ----------------------------------------
+            ghcr.io/${{ github.repository }}:latest
 
-        # ***** THIS IS FOR WINDOWNS ******
-        # ----------------------------------------
-      
-        shell: powershell  # On utilise PowerShell Core
-        env:
-          GIT_TOKEN: ${{ secrets.GITOPS_PAT }}
+      - name: Checkout GitOps repository
+        if: github.event_name == 'push'
+        uses: actions/checkout@v5
+        with:
+          repository: mas7667/grade-api-gitops
+          token: ${{ secrets.GITOPS_PAT }}
+          path: gitops
+
+      - name: Update GitOps image tag
+        if: github.event_name == 'push'
+        working-directory: gitops
         run: |
-          # 1. Nettoyage du dossier s'il existe déjà (Equivalent de rm -rf)
-          if (Test-Path gitops) { Remove-Item -Recurse -Force gitops }
-          
-          # 2. Clone du repo GitOps
-          git clone https://github.com/mas7667/grade-api-gitops.git gitops
-          
-          # Entrer dans le dossier
-          Set-Location gitops
-          
-          # 3. Remplacement du Tag (Equivalent de sed, mais façon PowerShell)
-          # On remplace toute ligne commençant par "image: ghcr.io/..."
-          $File = "deployment.yaml"
-          $Regex = "image: ghcr.io/.*?/.*?:.*"
-          $NewImage = "image: ghcr.io/mas7667/kubernetes_cicd:${{ github.sha }}"
-          
-          (Get-Content $File) -replace $Regex, $NewImage | Set-Content $File
-          
-          # Vérification visuelle dans les logs
-          Write-Host "Nouveau contenu du fichier :"
-          Get-Content $File | Select-String "image:"
-          
-          # 4. Configuration Git
-          git config --global user.name "GitHub Actions"
-          git config --global user.email "actions@github.com"
-          
-          # 5. Commit
+          sed -i "s|image: ghcr.io/mas7667/kubernetes_cicd:.*|image: ghcr.io/mas7667/kubernetes_cicd:${GITHUB_SHA}|" deployment.yaml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add deployment.yaml
-          git commit -m "Update image to ${{ github.sha }}"
-
-          
-          # 6. Push (Note la syntaxe pour la variable d'environnement : $env:VAR)
-          git push -f https://$($env:GIT_TOKEN)@github.com/mas7667/grade-api-gitops.git main
-          
+          git diff --cached --quiet || git commit -m "Update image to ${GITHUB_SHA}"
+          git push
